@@ -718,6 +718,21 @@ function matchHeard(heard) {
     target = voiceIdx >= words.length ? paras.length : w.a; pilot = true; dirty = true;
   }
 }
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const IS_ANDROID = /Android/i.test(navigator.userAgent) || (/Linux/.test(navigator.userAgent) && navigator.maxTouchPoints > 0); // tablettes en « version ordinateur »
+// Hors iOS, demande d'abord l'accès au micro : Chrome Android ne l'affiche pas toujours pour la reconnaissance vocale seule
+async function voiceClick() {
+  if (voiceOn) { stopVoice(); return; }
+  if (!IS_IOS && !stream?.getAudioTracks().length) {
+    let st = '';
+    try { st = (await navigator.permissions.query({ name: 'microphone' })).state; } catch (e) {}
+    if (st !== 'granted' && navigator.mediaDevices?.getUserMedia) {
+      try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); }
+      catch (e) { voiceHelp(e.name || 'micro'); return; }
+    }
+  }
+  startVoice();
+}
 function startVoice() {
   if (!SR) return;
   cancelCd(); if (playing) setPlaying(false, true);
@@ -744,7 +759,7 @@ function startVoice() {
 async function voiceHelp(code) {
   let mic = '';
   try { mic = (await navigator.permissions.query({ name: 'microphone' })).state; } catch (e) {}
-  const ua = navigator.userAgent, android = /Android/i.test(ua), ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in document);
+  const android = IS_ANDROID, ios = IS_IOS;
   let msg;
   if (android) {
     msg = mic === 'denied'
@@ -763,7 +778,7 @@ function stopVoice() {
   $('#bVoice').classList.remove('on'); $('#voiceHeard').style.display = 'none';
   target = null; pilot = true; setPlaying(false, true);
 }
-$('#bVoice').onclick = () => voiceOn ? stopVoice() : startVoice();
+$('#bVoice').onclick = voiceClick;
 
 /* ---------- Synchronisation deuxième écran (PeerJS, pair à pair) ---------- */
 const PREFIX = 'nanco-prompteur-';
