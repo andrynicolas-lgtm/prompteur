@@ -354,7 +354,7 @@ $('#fImport').onchange = e => {
 
 /* ---------- Google Drive (Google Picker + Drive API, accès limité aux fichiers choisis) ---------- */
 // Identifiants Google Cloud (non secrets, restreints à l'adresse de l'app). Voir le guide pour les obtenir.
-const GOOGLE = { clientId: '', apiKey: '', appId: '' };
+const GOOGLE = { clientId: '75401827714-e2j7v65l55r97jm031mbe2a94k0dsc26.apps.googleusercontent.com', apiKey: '', appId: '75401827714' };
 const GDOC = 'application/vnd.google-apps.document';
 const DRIVE_MIMES = ['application/pdf', 'text/plain', 'text/markdown', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', GDOC];
 let gReady = null, gToken = null, gTokenExp = 0, tokenClient = null;
@@ -383,10 +383,11 @@ function openPicker() {
   const P = google.picker;
   const files = new P.DocsView(P.ViewId.DOCS).setMimeTypes(DRIVE_MIMES.join(',')).setIncludeFolders(true).setMode(P.DocsViewMode.LIST);
   const recent = new P.DocsView(P.ViewId.RECENTLY_PICKED);
-  new P.PickerBuilder()
-    .addView(files).addView(recent)
+  const pb = new P.PickerBuilder();
+  if (GOOGLE.apiKey) pb.setDeveloperKey(GOOGLE.apiKey);
+  pb.addView(files).addView(recent)
     .enableFeature(P.Feature.MULTISELECT_ENABLED)
-    .setOAuthToken(gToken).setDeveloperKey(GOOGLE.apiKey).setAppId(GOOGLE.appId)
+    .setOAuthToken(gToken).setAppId(GOOGLE.appId)
     .setLocale('fr').setTitle('Choisis un ou plusieurs scripts')
     .setCallback(d => {
       if (d[P.Response.ACTION] !== P.Action.PICKED) return;
