@@ -733,12 +733,29 @@ function startVoice() {
       const vh = $('#voiceHeard'); vh.style.display = S.showHeard ? 'block' : 'none'; vh.textContent = '🎙 ' + txt.trim().split(/\s+/).slice(-8).join(' ');
     };
     reco.onerror = e => {
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { alert("Micro ou reconnaissance vocale refusés. Autorise-les dans les réglages de Safari (et active Siri/Dictée sur iPhone)."); stopVoice(); }
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopVoice(); voiceHelp(e.error); }
     };
     reco.onend = () => { if (voiceOn) setTimeout(() => { if (voiceOn) try { run(); } catch (e) {} }, 150); }; // relance automatique
     try { reco.start(); } catch (e) {}
   };
   run();
+}
+// Message d'aide adapté à l'appareil quand le micro ou le service de reconnaissance est refusé
+async function voiceHelp(code) {
+  let mic = '';
+  try { mic = (await navigator.permissions.query({ name: 'microphone' })).state; } catch (e) {}
+  const ua = navigator.userAgent, android = /Android/i.test(ua), ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in document);
+  let msg;
+  if (android) {
+    msg = mic === 'denied'
+      ? "Le micro est bloqué pour ce site.\n\nDans Chrome : touche l'icône à gauche de l'adresse > Autorisations (ou Paramètres du site) > Micro > Autoriser, puis recharge la page."
+      : "Chrome n'a pas accès à la reconnaissance vocale.\n\n1. Paramètres Android > Applications > Chrome > Autorisations > Micro > Autoriser.\n2. Paramètres Android > Applications > Google > Autorisations > Micro > Autoriser (l'app Google doit être installée et activée : c'est elle qui fait la reconnaissance vocale).\n3. Dans Chrome, l'icône à gauche de l'adresse > Autorisations > Micro > Autoriser.\nPuis recharge la page.";
+  } else if (ios) {
+    msg = "Micro ou reconnaissance vocale refusés.\n\nRéglages > Safari > Micro > Autoriser, et Réglages > Siri > activer Siri ou la Dictée (Réglages > Général > Clavier > Dictée).";
+  } else {
+    msg = "Micro ou reconnaissance vocale refusés. Autorise le micro pour ce site dans les réglages du navigateur (icône à gauche de l'adresse), puis recharge la page.";
+  }
+  alert(msg + `\n\n(code : ${code}${mic ? ', micro : ' + mic : ''})`);
 }
 function stopVoice() {
   if (!voiceOn) return;
