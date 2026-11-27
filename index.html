@@ -179,7 +179,8 @@ dialog .db{padding:12px 16px 18px;overflow-y:auto}
     <div class="sec">Reconnaissance vocale</div>
     <div class="row"><label>Langue</label><select data-k="lang"><option value="fr-FR">Français</option><option value="en-US">Anglais</option><option value="it-IT">Italien</option><option value="es-ES">Espagnol</option><option value="de-DE">Allemand</option></select></div>
     <div class="row"><label>Afficher ce qui est entendu</label><input type="checkbox" data-k="showHeard"></div>
-    <div class="sec">Caméra (iPhone)</div>
+    <div class="sec">Caméra</div>
+    <div class="row"><label>Afficher la caméra de l'autre appareil (cadrage)</label><input type="checkbox" data-k="showRemote"></div>
     <div class="row"><label>Hauteur de la zone de texte (%)</label><input type="range" data-k="zone" min="20" max="100" step="1"><output></output></div>
     <div class="row"><label>Opacité du fond du texte</label><input type="range" data-k="opacity" min="0" max="1" step="0.05"><output></output></div>
     <div class="row"><label>Qualité</label><select data-k="quality"><option value="1080">Full HD 1080p</option><option value="720">HD 720p</option><option value="2160">4K (si dispo)</option></select></div>
@@ -245,7 +246,7 @@ const DEF = {
   font: FONTS[0][1], size: Math.max(28, Math.round(Math.min(innerWidth, innerHeight) / 11)), lh: 1.35, bold: true,
   color: '#ffffff', bg: '#000000', margin: 6, align: 'left', dimPast: true, mirrorH: false, mirrorV: false, rtl: false,
   speed: 5, countdown: 3, guide: true, guidePos: 25, zone: 40, opacity: 0.6, facing: 'user', quality: '1080',
-  lang: 'fr-FR', showHeard: true
+  lang: 'fr-FR', showHeard: true, showRemote: true
 };
 
 /* ---------- Stockage ---------- */
@@ -478,7 +479,7 @@ function applyS() {
   st.setProperty('--weight', S.bold ? 700 : 400); st.setProperty('--past', S.dimPast ? .35 : 1);
   textEl.dir = S.rtl ? 'rtl' : 'ltr';
   $('#flip').style.transform = `scale(${S.mirrorH ? -1 : 1},${S.mirrorV ? -1 : 1})`;
-  const camOn = !!stream;
+  const camOn = !!(stream || (remote && S.showRemote));
   promptEl.classList.toggle('cam', camOn);
   stage.style.height = camOn ? S.zone + '%' : '100%';
   st.setProperty('--pbg', camOn ? hex2rgba(S.bg, S.opacity) : S.bg);
@@ -612,6 +613,7 @@ $('#setForm').addEventListener('input', e => {
   save(); syncForm(); applyS();
   if (k === 'speed') dirty = true;
   if (k === 'quality' && stream) startCam();
+  if (k === 'showRemote') showCamEl();
   if (k === 'lang' && voiceOn) { stopVoice(); startVoice(); }
 });
 $('#bSet').onclick = () => { syncForm(); $('#dSet').showModal(); };
@@ -619,6 +621,7 @@ $('#dSetClose').onclick = () => $('#dSet').close();
 
 /* ---------- Caméra et enregistrement ---------- */
 let stream = null, rec = null, chunks = [], recStart = 0, recTimer = null;
+let remote = null, remoteFacing = 'user', remoteCall = null, calls = [];
 async function startCam() {
   stopCam(true);
   const q = { '720': [1280, 720], '1080': [1920, 1080], '2160': [3840, 2160] }[S.quality];
@@ -627,14 +630,23 @@ async function startCam() {
       video: { facingMode: S.facing, width: { ideal: q[0] }, height: { ideal: q[1] }, frameRate: { ideal: 30 } },
       audio: { echoCancellation: true, noiseSuppression: true }
     });
-    const v = $('#cam'); v.srcObject = stream; v.classList.toggle('selfie', S.facing === 'user'); v.play().catch(() => {});
+    showCamEl(); shareCam();
   } catch (e) { stream = null; alert("Caméra inaccessible : " + (e.message || e.name) + "\nVérifie que la page est ouverte en https et que Safari a l'autorisation."); }
   $('#bCam').classList.toggle('on', !!stream); applyS();
 }
 function stopCam(keepUi) {
   if (rec) stopRec();
-  stream?.getTracks().forEach(t => t.stop()); stream = null; $('#cam').srcObject = null;
+  const had = !!stream;
+  endCalls(); stream?.getTracks().forEach(t => t.stop()); stream = null; showCamEl();
+  if (had && !keepUi) send({ t: 'cam', on: false });
   if (!keepUi) { $('#bCam').classList.remove('on'); applyS(); }
+}
+// Affiche la caméra locale en priorité, sinon le retour vidéo de l'autre appareil
+function showCamEl() {
+  const v = $('#cam'), src = stream || (S.showRemote ? remote : null);
+  if (v.srcObject !== src) { v.srcObject = src; if (src) v.play().catch(() => {}); }
+  v.classList.toggle('selfie', stream ? S.facing === 'user' : remoteFacing === 'user');
+  if (view === 'prompt') applyS();
 }
 $('#bCam').onclick = () => stream ? stopCam() : startCam();
 $('#bFlipCam').onclick = () => { S.facing = S.facing === 'user' ? 'environment' : 'user'; save(); if (stream) startCam(); };
@@ -783,24 +795,53 @@ $('#bVoice').onclick = voiceClick;
 /* ---------- Synchronisation deuxième écran (PeerJS, pair à pair) ---------- */
 const PREFIX = 'nanco-prompteur-';
 let peer = null, conns = [], role = null, joinTries = 0;
+/* Retour vidéo : l'appareil qui filme envoie sa caméra (image seule, allégée) aux appareils reliés */
+function shareCam(only) {
+  if (!stream || !peer || peer.destroyed) return;
+  const vs = new MediaStream(stream.getVideoTracks());
+  (only ? [only] : conns).forEach(c => {
+    if (!c.open) return;
+    try { const call = peer.call(c.peer, vs, { metadata: { facing: S.facing } }); calls.push(call); lightenCall(call); } catch (e) {}
+  });
+}
+// Réduit la définition et le débit du flux envoyé pour ne pas gêner l'enregistrement
+function lightenCall(call, n = 0) {
+  const s = call.peerConnection?.getSenders?.().find(x => x.track?.kind === 'video');
+  const p = s?.getParameters();
+  if (!p?.encodings?.length) { if (n < 30) setTimeout(() => lightenCall(call, n + 1), 500); return; }
+  const h = s.track.getSettings().height || 720;
+  p.encodings[0].maxBitrate = 1500000; p.encodings[0].maxFramerate = 30;
+  p.encodings[0].scaleResolutionDownBy = Math.max(1, Math.min(h, s.track.getSettings().width || h) / 540);
+  s.setParameters(p).catch(() => {});
+}
+function endCalls() { calls.forEach(c => { try { c.close(); } catch (e) {} }); calls = []; }
+function onCall(call) {
+  call.answer();
+  call.on('stream', s => { if (remoteCall && remoteCall !== call) try { remoteCall.close(); } catch (e) {} remoteCall = call; remote = s; remoteFacing = call.metadata?.facing || 'user'; showCamEl(); });
+  call.on('close', () => { if (remoteCall === call) clearRemote(); });
+  call.on('error', () => { if (remoteCall === call) clearRemote(); });
+}
+function clearRemote() { try { remoteCall?.close(); } catch (e) {} remote = null; remoteCall = null; showCamEl(); }
 async function ensurePeerLib() { if (!window.Peer) await loadScript('https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js'); }
 function setStatus(txt, ok) {
   $('#syncStatus').textContent = txt;
   [$('#syncPill1'), $('#syncPill2')].forEach(p => { p.textContent = ok ? `Relié (${conns.length + 1})` : (role ? 'En attente' : 'Hors ligne'); p.classList.toggle('ok', !!ok); });
 }
-function resetPeer() { conns.forEach(c => c.close()); conns = []; peer?.destroy(); peer = null; role = null; }
+function resetPeer() { endCalls(); clearRemote(); conns.forEach(c => c.close()); conns = []; peer?.destroy(); peer = null; role = null; }
 async function host(code) {
   await ensurePeerLib(); resetPeer(); role = 'host';
   code = code || String(Math.floor(100000 + Math.random() * 900000));
   peer = new Peer(PREFIX + code);
   peer.on('open', () => { localStorage.setItem(LS + '.code', code); $('#code').textContent = code; $('#codeBox').style.display = ''; setStatus("En attente de l'autre appareil…"); });
   peer.on('connection', c => setupConn(c));
+  peer.on('call', onCall);
   peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
   peer.on('error', e => { if (e.type === 'unavailable-id') host(); else setStatus('Erreur : ' + e.type); });
 }
 async function join(code) {
   await ensurePeerLib(); resetPeer(); role = 'join';
   peer = new Peer();
+  peer.on('call', onCall);
   peer.on('open', () => { setStatus('Connexion…'); setupConn(peer.connect(PREFIX + code, { reliable: true })); });
   peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
   peer.on('error', e => setStatus(e.type === 'peer-unavailable' ? 'Code introuvable. Vérifie que l\'autre appareil affiche bien ce code.' : 'Erreur : ' + e.type));
@@ -810,10 +851,11 @@ function setupConn(c) {
   c.on('open', () => {
     conns.push(c); joinTries = 0; setStatus('Appareils reliés. Le texte défile en même temps.', true);
     if (role === 'host' && cur) { sendScript(c); sendState(); }
+    if (stream) shareCam(c);
   });
   c.on('data', m => onMsg(m, c));
   c.on('close', () => {
-    conns = conns.filter(x => x !== c); setStatus(conns.length ? 'Appareils reliés.' : 'Connexion perdue.', conns.length > 0);
+    conns = conns.filter(x => x !== c); if (remoteCall?.peer === c.peer) clearRemote(); setStatus(conns.length ? 'Appareils reliés.' : 'Connexion perdue.', conns.length > 0);
     if (role === 'join' && joinTries++ < 5) setTimeout(() => role === 'join' && !conns.length && join(localStorage.getItem(LS + '.join')), 2500);
   });
 }
@@ -831,7 +873,8 @@ function upsert(s) {
   save(); return x;
 }
 function onMsg(m, from) {
-  if (role === 'host') send(m, from); // relais si plusieurs écrans
+  if (role === 'host' && m.t !== 'cam') send(m, from); // relais si plusieurs écrans
+  if (m.t === 'cam') { if (!m.on) clearRemote(); return; }
   if (m.t === 'script') {
     const x = upsert(m.s);
     if (view !== 'prompt' || !cur || cur.id !== x.id) { pos = 0; openPrompter(x, true); }
