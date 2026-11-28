@@ -194,6 +194,7 @@ dialog .db{padding:12px 16px 18px;overflow-y:auto}
     <div class="row"><label>Afficher la caméra de l'autre appareil (cadrage)</label><input type="checkbox" data-k="showRemote"></div>
     <div class="row"><label>Hauteur de la zone de texte (%)</label><input type="range" data-k="zone" min="20" max="100" step="1"><output></output></div>
     <div class="row"><label>Opacité du fond du texte</label><input type="range" data-k="opacity" min="0" max="1" step="0.05"><output></output></div>
+    <div class="row"><label>Miroir (caméra selfie)</label><select data-k="mirror"><option value="screen">Écran seulement (vidéo à l'endroit)</option><option value="both">Écran et vidéo finale (identiques)</option><option value="none">Aucun (écran = vidéo à l'endroit)</option></select></div>
     <div class="row"><label>Qualité</label><select data-k="quality"><option value="1080">Full HD 1080p</option><option value="720">HD 720p</option><option value="2160">4K (si dispo)</option></select></div>
     <div class="sec">Clavier, télécommande, pédale</div>
     <div class="kbd">
@@ -256,7 +257,7 @@ const FONTS = [
 const DEF = {
   font: FONTS[0][1], size: Math.max(28, Math.round(Math.min(innerWidth, innerHeight) / 11)), lh: 1.35, bold: true,
   color: '#ffffff', bg: '#000000', margin: 6, align: 'left', dimPast: true, mirrorH: false, mirrorV: false, rtl: false,
-  speed: 5, countdown: 3, guide: true, guidePos: 25, zone: 40, opacity: 0.6, facing: 'user', quality: '1080',
+  speed: 5, countdown: 3, guide: true, guidePos: 25, zone: 40, opacity: 0.6, facing: 'user', mirror: 'screen', quality: '1080',
   lang: 'fr-FR', showHeard: true, showRemote: true
 };
 
@@ -665,6 +666,7 @@ $('#setForm').addEventListener('input', e => {
   if (k === 'speed') dirty = true;
   if (k === 'quality' && stream) startCam();
   if (k === 'showRemote') showCamEl();
+  if (k === 'mirror' && stream) { showCamEl(); endCalls(); shareCam(); }
   if (k === 'zone' && S.box?.[oriKey()]) { const b = S.box[oriKey()]; b.h = Math.min(S.zone, 100 - b.y); save(); applyS(); }
   if (k === 'lang' && voiceOn) { stopVoice(); startVoice(); }
 });
@@ -673,7 +675,8 @@ $('#dSetClose').onclick = () => $('#dSet').close();
 
 /* ---------- Caméra et enregistrement ---------- */
 let stream = null, rec = null, chunks = [], recStart = 0, recTimer = null;
-let remote = null, remoteFacing = 'user', remoteCall = null, calls = [];
+let remote = null, remoteMirror = true, remoteCall = null, calls = [], mirrorLoop = null;
+const mirrored = () => S.facing === 'user' && S.mirror !== 'none';
 async function startCam() {
   stopCam(true);
   const q = { '720': [1280, 720], '1080': [1920, 1080], '2160': [3840, 2160] }[S.quality];
@@ -697,7 +700,7 @@ function stopCam(keepUi) {
 function showCamEl() {
   const v = $('#cam'), src = stream || (S.showRemote ? remote : null);
   if (v.srcObject !== src) { v.srcObject = src; if (src) v.play().catch(() => {}); }
-  v.classList.toggle('selfie', stream ? S.facing === 'user' : remoteFacing === 'user');
+  v.classList.toggle('selfie', stream ? mirrored() : remoteMirror);
   if (view === 'prompt') { applyS(); poke(); }
 }
 $('#bCam').onclick = () => stream ? stopCam() : startCam();
@@ -716,7 +719,7 @@ $('#bRec').onclick = async () => {
   if (!(await countdown())) return;
   const mime = pickMime();
   chunks = [];
-  rec = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: S.quality === '2160' ? 30e6 : S.quality === '1080' ? 10e6 : 5e6 });
+  rec = new MediaRecorder(recStream(), { mimeType: mime || undefined, videoBitsPerSecond: S.quality === '2160' ? 30e6 : S.quality === '1080' ? 10e6 : 5e6 });
   rec.ondataavailable = e => e.data.size && chunks.push(e.data);
   rec.onstop = () => saveVideo(rec?.mimeType || mime);
   rec.start(1000); recStart = Date.now();
@@ -724,10 +727,27 @@ $('#bRec').onclick = async () => {
   recTimer = setInterval(() => { const s = Math.floor((Date.now() - recStart) / 1000); $('#rec').textContent = `● REC ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; }, 500);
   if (!voiceOn) setPlaying(true, true);
 };
+// Vidéo finale en miroir : on recopie l'image retournée dans un canevas et on enregistre ce canevas
+function recStream() {
+  if (!(S.mirror === 'both' && S.facing === 'user')) return stream;
+  const v = $('#cam'), s = stream.getVideoTracks()[0].getSettings();
+  const c = document.createElement('canvas'); c.width = v.videoWidth || s.width || 1280; c.height = v.videoHeight || s.height || 720;
+  if (!c.captureStream) return stream;
+  const ctx = c.getContext('2d'); ctx.setTransform(-1, 0, 0, 1, c.width, 0);
+  const draw = () => {
+    if (!mirrorLoop) return;
+    if (v.videoWidth && (v.videoWidth !== c.width || v.videoHeight !== c.height)) { c.width = v.videoWidth; c.height = v.videoHeight; ctx.setTransform(-1, 0, 0, 1, c.width, 0); }
+    ctx.drawImage(v, 0, 0, c.width, c.height);
+    mirrorLoop = v.requestVideoFrameCallback ? v.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
+  };
+  mirrorLoop = 1; draw();
+  return new MediaStream([...c.captureStream(30).getVideoTracks(), ...stream.getAudioTracks()]);
+}
+function stopMirror() { if (!mirrorLoop) return; const v = $('#cam'); v.cancelVideoFrameCallback ? v.cancelVideoFrameCallback(mirrorLoop) : cancelAnimationFrame(mirrorLoop); mirrorLoop = null; }
 function stopRec() {
   const r = rec; if (!r) return;
   clearInterval(recTimer); $('#bRec').classList.remove('on'); $('#rec').style.display = 'none';
-  r.onstop = () => saveVideo(r.mimeType); r.stop(); rec = null;
+  r.onstop = () => { stopMirror(); saveVideo(r.mimeType); }; r.stop(); rec = null;
   setPlaying(false, true);
 }
 let lastFile = null;
@@ -853,7 +873,7 @@ function shareCam(only) {
   const vs = new MediaStream(stream.getVideoTracks());
   (only ? [only] : conns).forEach(c => {
     if (!c.open) return;
-    try { const call = peer.call(c.peer, vs, { metadata: { facing: S.facing } }); calls.push(call); lightenCall(call); } catch (e) {}
+    try { const call = peer.call(c.peer, vs, { metadata: { facing: S.facing, mirror: mirrored() } }); calls.push(call); lightenCall(call); } catch (e) {}
   });
 }
 // Réduit la définition et le débit du flux envoyé pour ne pas gêner l'enregistrement
@@ -869,7 +889,7 @@ function lightenCall(call, n = 0) {
 function endCalls() { calls.forEach(c => { try { c.close(); } catch (e) {} }); calls = []; }
 function onCall(call) {
   call.answer();
-  call.on('stream', s => { if (remoteCall && remoteCall !== call) try { remoteCall.close(); } catch (e) {} remoteCall = call; remote = s; remoteFacing = call.metadata?.facing || 'user'; showCamEl(); });
+  call.on('stream', s => { if (remoteCall && remoteCall !== call) try { remoteCall.close(); } catch (e) {} remoteCall = call; remote = s; remoteMirror = call.metadata?.mirror ?? (call.metadata?.facing || 'user') === 'user'; showCamEl(); });
   call.on('close', () => { if (remoteCall === call) clearRemote(); });
   call.on('error', () => { if (remoteCall === call) clearRemote(); });
 }
