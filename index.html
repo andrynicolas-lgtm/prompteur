@@ -818,35 +818,31 @@ async function voiceClick() {
   }
   startVoice();
 }
-/* Commande vocale « on reprend » : revient au début du paragraphe en cours,
-   ou au paragraphe d'avant si on vient juste de le commencer (comme la touche « précédent » d'un lecteur) */
+/* Commande vocale « on reprend » : revient au début du paragraphe précédent, sans arrêter ni la voix ni l'enregistrement */
 const BACK_CMDS = ['on reprend', 'je reprends', 'je reprend', 'on recommence', 'je recommence', 'paragraphe precedent', 'retour en arriere', 'reviens en arriere'].map(s => s.split(' '));
-let cmdUntil = 0;
+let cmdUntil = 0, heardOff = 0;
 function inScript(seq) { // la phrase fait-elle partie du texte qu'on est en train de lire ?
   for (let j = Math.max(0, voiceIdx - 4); j <= Math.min(words.length - seq.length, voiceIdx + 8); j++)
     if (seq.every((w, k) => similar(words[j + k].n, w))) return true;
   return false;
 }
 function voiceCommand(heard) {
-  if (Date.now() < cmdUntil) return true;
+  if (Date.now() < cmdUntil - 500) return false;
   const tail = heard.slice(-5);
   const cmd = BACK_CMDS.find(seq => tail.some((_, i) => seq.every((w, k) => tail[i + k] === w)));
   if (!cmd || inScript(cmd)) return false;
   paraBack();
-  cmdUntil = Date.now() + 1500;
-  try { reco?.abort(); } catch (e) {} // vide ce qui a été entendu ; la reconnaissance redémarre seule
+  cmdUntil = Date.now() + 1500; // la reconnaissance continue : on ignore juste les mots de la commande
   return true;
 }
 function paraBack() {
   if (!words.length) return;
   const at = Math.min(voiceIdx, words.length - 1), pi = Math.floor(words[at].a);
   let start = words.findIndex(w => Math.floor(w.a) === pi);
-  if (voiceIdx - start <= 3) { // déjà au début : paragraphe précédent (non vide)
-    const prev = words.slice(0, start).reverse().find(() => true);
-    if (prev) { const pp = Math.floor(prev.a); start = words.findIndex(w => Math.floor(w.a) === pp); }
-  }
+  const prev = words[start - 1]; // dernier mot du paragraphe précédent non vide
+  if (prev) { const pp = Math.floor(prev.a); start = words.findIndex(w => Math.floor(w.a) === pp); }
   voiceIdx = start; target = Math.floor(words[start].a); pilot = true; dirty = true;
-  const vh = $('#voiceHeard'); vh.classList.add('cmd'); vh.style.display = 'block'; vh.textContent = '⏮ On reprend au début du paragraphe';
+  const vh = $('#voiceHeard'); vh.classList.add('cmd'); vh.style.display = 'block'; vh.textContent = '⏮ Retour au paragraphe précédent';
   poke();
 }
 function startVoice() {
@@ -856,11 +852,14 @@ function startVoice() {
   voiceOn = true; $('#bVoice').classList.add('on'); playing = true; $('#bPlay').textContent = '❚❚'; poke();
   const run = () => {
     reco = new SR(); reco.lang = S.lang; reco.continuous = true; reco.interimResults = true; reco.maxAlternatives = 1;
+    heardOff = 0;
     reco.onresult = e => {
-      let txt = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) txt += ' ' + e.results[i][0].transcript;
-      const heard = txt.split(/\s+/).map(norm).filter(Boolean);
-      if (voiceCommand(heard)) return;
+      // tout ce qui a été entendu depuis le démarrage, moins ce qui a déjà servi à une commande
+      let all = '';
+      for (let i = 0; i < e.results.length; i++) all += ' ' + e.results[i][0].transcript;
+      const allW = all.trim().split(/\s+/).filter(Boolean), txt = allW.slice(heardOff).join(' ');
+      const heard = allW.slice(heardOff).map(norm).filter(Boolean);
+      if (voiceCommand(heard)) { heardOff = allW.length; return; }
       matchHeard(heard);
       if (Date.now() < cmdUntil) return; // laisse le message de la commande affiché un instant
       const vh = $('#voiceHeard'); vh.classList.remove('cmd'); vh.style.display = S.showHeard ? 'block' : 'none'; vh.textContent = '🎙 ' + txt.trim().split(/\s+/).slice(-8).join(' ');
