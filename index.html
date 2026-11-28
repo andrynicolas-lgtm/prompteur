@@ -56,6 +56,8 @@ header.bar h1{font-size:18px;margin:0;flex:1;white-space:nowrap;overflow:hidden;
 #prompt.place #hSize{display:flex}
 #placeBar{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 80px);display:none;z-index:8;gap:8px;align-items:center;background:rgba(18,18,18,.92);padding:6px 8px 6px 12px;border-radius:12px;font-size:13px;max-width:94%}
 #prompt.place #placeBar{display:flex}
+#prompt.cam #voiceHeard{bottom:8px}
+#voiceHeard.cmd{background:var(--acc);color:#111;font-weight:600}
 #prompt.place .hud{opacity:0;pointer-events:none}
 #bPlace.on{background:var(--acc);color:#111}
 #flip{position:absolute;inset:0}
@@ -77,7 +79,7 @@ header.bar h1{font-size:18px;margin:0;flex:1;white-space:nowrap;overflow:hidden;
 #bRec{color:#ff4d4d}
 #bRec.on{background:#d92d2d;color:#fff}
 #bVoice.on,#bCam.on{background:var(--acc);color:#111}
-#voiceHeard{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 76px);max-width:92%;background:rgba(0,0,0,.7);color:#ddd;font-size:13px;padding:4px 10px;border-radius:8px;display:none;z-index:5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#voiceHeard{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 76px);pointer-events:none;max-width:92%;background:rgba(0,0,0,.7);color:#ddd;font-size:13px;padding:4px 10px;border-radius:8px;display:none;z-index:5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* Dialogues */
 dialog{background:var(--bg1);color:var(--fg);border:0;border-radius:16px;padding:0;width:min(520px,94vw);max-height:88vh}
 dialog::backdrop{background:rgba(0,0,0,.6)}
@@ -134,10 +136,9 @@ dialog .db{padding:12px 16px 18px;overflow-y:auto}
 <!-- Prompteur -->
 <section id="prompt" class="view">
   <video id="cam" playsinline muted autoplay></video>
-  <div id="stage"><div id="flip"><div id="text"></div></div><div id="guide"></div></div>
+  <div id="stage"><div id="flip"><div id="text"></div></div><div id="guide"></div><div id="voiceHeard"></div></div>
   <div id="count"></div>
   <div id="rec">● REC 00:00</div>
-  <div id="voiceHeard"></div>
   <div id="prog"></div>
   <div id="hSize">◢</div>
   <div id="placeBar"><span>Glisse le cadre pour le déplacer, le coin ◢ pour la taille</span><button id="pReset">Réinitialiser</button><button id="pOk" class="acc">OK</button></div>
@@ -817,6 +818,37 @@ async function voiceClick() {
   }
   startVoice();
 }
+/* Commande vocale « on reprend » : revient au début du paragraphe en cours,
+   ou au paragraphe d'avant si on vient juste de le commencer (comme la touche « précédent » d'un lecteur) */
+const BACK_CMDS = ['on reprend', 'je reprends', 'je reprend', 'on recommence', 'je recommence', 'paragraphe precedent', 'retour en arriere', 'reviens en arriere'].map(s => s.split(' '));
+let cmdUntil = 0;
+function inScript(seq) { // la phrase fait-elle partie du texte qu'on est en train de lire ?
+  for (let j = Math.max(0, voiceIdx - 4); j <= Math.min(words.length - seq.length, voiceIdx + 8); j++)
+    if (seq.every((w, k) => similar(words[j + k].n, w))) return true;
+  return false;
+}
+function voiceCommand(heard) {
+  if (Date.now() < cmdUntil) return true;
+  const tail = heard.slice(-5);
+  const cmd = BACK_CMDS.find(seq => tail.some((_, i) => seq.every((w, k) => tail[i + k] === w)));
+  if (!cmd || inScript(cmd)) return false;
+  paraBack();
+  cmdUntil = Date.now() + 1500;
+  try { reco?.abort(); } catch (e) {} // vide ce qui a été entendu ; la reconnaissance redémarre seule
+  return true;
+}
+function paraBack() {
+  if (!words.length) return;
+  const at = Math.min(voiceIdx, words.length - 1), pi = Math.floor(words[at].a);
+  let start = words.findIndex(w => Math.floor(w.a) === pi);
+  if (voiceIdx - start <= 3) { // déjà au début : paragraphe précédent (non vide)
+    const prev = words.slice(0, start).reverse().find(() => true);
+    if (prev) { const pp = Math.floor(prev.a); start = words.findIndex(w => Math.floor(w.a) === pp); }
+  }
+  voiceIdx = start; target = Math.floor(words[start].a); pilot = true; dirty = true;
+  const vh = $('#voiceHeard'); vh.classList.add('cmd'); vh.style.display = 'block'; vh.textContent = '⏮ On reprend au début du paragraphe';
+  poke();
+}
 function startVoice() {
   if (!SR) return;
   cancelCd(); if (playing) setPlaying(false, true);
@@ -828,8 +860,10 @@ function startVoice() {
       let txt = '';
       for (let i = e.resultIndex; i < e.results.length; i++) txt += ' ' + e.results[i][0].transcript;
       const heard = txt.split(/\s+/).map(norm).filter(Boolean);
+      if (voiceCommand(heard)) return;
       matchHeard(heard);
-      const vh = $('#voiceHeard'); vh.style.display = S.showHeard ? 'block' : 'none'; vh.textContent = '🎙 ' + txt.trim().split(/\s+/).slice(-8).join(' ');
+      if (Date.now() < cmdUntil) return; // laisse le message de la commande affiché un instant
+      const vh = $('#voiceHeard'); vh.classList.remove('cmd'); vh.style.display = S.showHeard ? 'block' : 'none'; vh.textContent = '🎙 ' + txt.trim().split(/\s+/).slice(-8).join(' ');
     };
     reco.onerror = e => {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopVoice(); voiceHelp(e.error); }
