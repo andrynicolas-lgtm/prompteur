@@ -49,9 +49,17 @@ header.bar h1{font-size:18px;margin:0;flex:1;white-space:nowrap;overflow:hidden;
 #cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none}
 #cam.selfie{transform:scaleX(-1)}
 #prompt.cam #cam{display:block}
-#stage{position:absolute;left:0;right:0;top:0;height:100%;overflow:hidden;background:var(--pbg)}
+#stage{position:absolute;left:0;top:0;width:100%;height:100%;overflow:hidden;background:var(--pbg);touch-action:none}
+#stage.boxed{border-radius:14px}
+#prompt.place #stage{outline:3px dashed var(--acc);outline-offset:-3px;cursor:move}
+#hSize{position:absolute;display:none;width:44px;height:44px;z-index:7;background:var(--acc);color:#111;border-radius:12px 0 12px 0;align-items:center;justify-content:center;font-size:22px;touch-action:none;cursor:nwse-resize}
+#prompt.place #hSize{display:flex}
+#placeBar{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 80px);display:none;z-index:8;gap:8px;align-items:center;background:rgba(18,18,18,.92);padding:6px 8px 6px 12px;border-radius:12px;font-size:13px;max-width:94%}
+#prompt.place #placeBar{display:flex}
+#prompt.place .hud{opacity:0;pointer-events:none}
+#bPlace.on{background:var(--acc);color:#111}
 #flip{position:absolute;inset:0}
-#text{position:relative;padding:0 var(--margin);font-family:var(--font);font-size:var(--size);line-height:var(--lh);color:var(--pcol);text-align:var(--align);font-weight:var(--weight);will-change:transform}
+#text{position:relative;padding:0 max(var(--margin), var(--sr, 0px)) 0 max(var(--margin), var(--sl, 0px));font-family:var(--font);font-size:var(--size);line-height:var(--lh);color:var(--pcol);text-align:var(--align);font-weight:var(--weight);will-change:transform}
 #text p{margin:0;transition:opacity .2s}
 #text p.past{opacity:var(--past)}
 #guide{position:absolute;left:0;right:0;height:0;border-top:2px solid rgba(255,122,61,.75);pointer-events:none}
@@ -59,7 +67,7 @@ header.bar h1{font-size:18px;margin:0;flex:1;white-space:nowrap;overflow:hidden;
 #count{position:absolute;inset:0;display:none;align-items:center;justify-content:center;font-size:30vmin;font-weight:800;color:var(--acc);text-shadow:0 0 30px #000;pointer-events:none}
 #rec{position:absolute;top:calc(env(safe-area-inset-top) + 8px);left:50%;transform:translateX(-50%);background:#d92d2d;color:#fff;padding:4px 12px;border-radius:99px;font-size:14px;font-weight:600;display:none;z-index:5}
 #prog{position:absolute;left:0;bottom:0;height:3px;background:var(--acc);width:0;z-index:4}
-.hud{position:absolute;left:0;right:0;display:flex;align-items:center;gap:6px;padding:8px 10px;background:rgba(18,18,18,.82);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);transition:opacity .35s;z-index:6;flex-wrap:wrap}
+.hud{position:absolute;left:0;right:0;display:flex;align-items:center;gap:6px;padding:8px max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left));background:rgba(18,18,18,.82);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);transition:opacity .35s;z-index:6;flex-wrap:wrap}
 #hudTop{top:0;padding-top:calc(env(safe-area-inset-top) + 8px)}
 #hudBot{bottom:0;padding-bottom:calc(env(safe-area-inset-bottom) + 8px);justify-content:center}
 #prompt.hide .hud{opacity:0;pointer-events:none}
@@ -131,10 +139,13 @@ dialog .db{padding:12px 16px 18px;overflow-y:auto}
   <div id="rec">● REC 00:00</div>
   <div id="voiceHeard"></div>
   <div id="prog"></div>
+  <div id="hSize">◢</div>
+  <div id="placeBar"><span>Glisse le cadre pour le déplacer, le coin ◢ pour la taille</span><button id="pReset">Réinitialiser</button><button id="pOk" class="acc">OK</button></div>
   <div id="hudTop" class="hud">
     <button id="pBack">‹</button>
     <div id="pTitle"></div>
     <span id="syncPill2" class="pill">Hors ligne</span>
+    <button id="bPlace" title="Placer le texte sur l'écran">✥</button>
     <button id="bSync2">📡</button>
     <button id="bFull" title="Plein écran">⛶</button>
     <button id="bSet">⚙︎</button>
@@ -481,7 +492,13 @@ function applyS() {
   $('#flip').style.transform = `scale(${S.mirrorH ? -1 : 1},${S.mirrorV ? -1 : 1})`;
   const camOn = !!(stream || (remote && S.showRemote));
   promptEl.classList.toggle('cam', camOn);
-  stage.style.height = camOn ? S.zone + '%' : '100%';
+  const b = camOn ? getBox() : { x: 0, y: 0, w: 100, h: 100 };
+  Object.assign(stage.style, { left: b.x + '%', top: b.y + '%', width: b.w + '%', height: b.h + '%' });
+  stage.classList.toggle('boxed', camOn && (b.w < 100 || b.x > 0 || b.y > 0));
+  st.setProperty('--sl', b.x <= 0.5 ? 'env(safe-area-inset-left)' : '0px'); st.setProperty('--sr', b.x + b.w >= 99.5 ? 'env(safe-area-inset-right)' : '0px');
+  const hs = $('#hSize'); hs.style.left = `calc(${b.x + b.w}% - 44px)`; hs.style.top = `calc(${b.y + b.h}% - 44px)`;
+  $('#bPlace').style.display = camOn ? '' : 'none';
+  if (!camOn && placing) setPlacing(false);
   st.setProperty('--pbg', camOn ? hex2rgba(S.bg, S.opacity) : S.bg);
   const g = $('#guide'); g.style.display = S.guide ? '' : 'none';
   g.style.top = (S.mirrorV ? stage.clientHeight - guideY() : guideY()) + 'px';
@@ -528,7 +545,28 @@ requestAnimationFrame(frame);
 
 /* ---------- Contrôles ---------- */
 let hudT;
-function poke() { promptEl.classList.remove('hide'); clearTimeout(hudT); if (playing || voiceOn) hudT = setTimeout(() => promptEl.classList.add('hide'), 2500); }
+// Les barres se masquent pendant la lecture, et aussi quand la caméra est affichée (pour voir tout le cadre)
+function poke() {
+  promptEl.classList.remove('hide'); clearTimeout(hudT);
+  if (!placing && (playing || voiceOn || promptEl.classList.contains('cam'))) hudT = setTimeout(() => promptEl.classList.add('hide'), playing || voiceOn ? 2500 : 4000);
+}
+/* Position et taille de la zone de texte quand la caméra est affichée (mémorisées pour portrait et paysage) */
+let placing = false, pdrag = null;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function oriKey() { return innerWidth > innerHeight ? 'L' : 'P'; }
+function getBox() { return S.box?.[oriKey()] || { x: 0, y: 0, w: 100, h: S.zone }; }
+function setBox(b) { S.box = { ...(S.box || {}), [oriKey()]: b }; }
+function setPlacing(v) {
+  placing = v; promptEl.classList.toggle('place', v); $('#bPlace').classList.toggle('on', v);
+  if (v) { if (playing) setPlaying(false, true); promptEl.classList.remove('hide'); clearTimeout(hudT); }
+  else { save(); poke(); }
+}
+$('#bPlace').onclick = () => setPlacing(!placing);
+$('#pOk').onclick = () => setPlacing(false);
+$('#pReset').onclick = () => { if (S.box) delete S.box[oriKey()]; save(); applyS(); };
+function startPDrag(e, mode) { e.stopPropagation(); e.preventDefault(); pdrag = { mode, x: e.clientX, y: e.clientY, b: { ...getBox() } }; }
+$('#hSize').addEventListener('pointerdown', e => startPDrag(e, 'size'));
+promptEl.addEventListener('pointerdown', () => { if (promptEl.classList.contains('hide')) poke(); });
 function setPlaying(v, local) {
   playing = v;
   if (local) { pilot = true; target = null; dirty = true; sendState(); }
@@ -562,14 +600,27 @@ if (!document.documentElement.requestFullscreen) $('#bFull').style.display = 'no
 
 // Glisser pour faire défiler, toucher pour lecture/pause
 let drag = null;
-stage.addEventListener('pointerdown', e => { drag = { y: e.clientY, p: pos, moved: false }; poke(); });
+stage.addEventListener('pointerdown', e => {
+  if (placing) { startPDrag(e, 'move'); return; }
+  drag = { y: e.clientY, p: pos, moved: false, hidden: promptEl.classList.contains('hide') }; poke();
+});
 addEventListener('pointermove', e => {
+  if (pdrag) {
+    const dx = (e.clientX - pdrag.x) / promptEl.clientWidth * 100, dy = (e.clientY - pdrag.y) / promptEl.clientHeight * 100, b = { ...pdrag.b };
+    if (pdrag.mode === 'move') { b.x = clamp(b.x + dx, 0, 100 - b.w); b.y = clamp(b.y + dy, 0, 100 - b.h); }
+    else { b.w = clamp(b.w + dx, 20, 100 - b.x); b.h = clamp(b.h + dy, 12, 100 - b.y); }
+    setBox(b); applyS(); return;
+  }
   if (!drag) return;
   const dy = (e.clientY - drag.y) * (S.mirrorV ? -1 : 1);
   if (Math.abs(dy) > 8) drag.moved = true;
   if (drag.moved) { pilot = true; target = null; pos = drag.p - dy; dirty = true; }
 });
-addEventListener('pointerup', () => { if (!drag) return; const d = drag; drag = null; if (d.moved) syncVoiceIdx(); else togglePlay(); });
+addEventListener('pointerup', () => {
+  if (pdrag) { pdrag = null; save(); return; }
+  if (!drag) return; const d = drag; drag = null;
+  if (d.moved) syncVoiceIdx(); else if (!d.hidden || playing) togglePlay(); // barres masquées et pause : le toucher les fait juste réapparaître
+});
 stage.addEventListener('wheel', e => { e.preventDefault(); pilot = true; target = null; pos += e.deltaY; dirty = true; syncVoiceIdx(); poke(); }, { passive: false });
 
 // Clavier, télécommande Bluetooth, pédale
@@ -614,6 +665,7 @@ $('#setForm').addEventListener('input', e => {
   if (k === 'speed') dirty = true;
   if (k === 'quality' && stream) startCam();
   if (k === 'showRemote') showCamEl();
+  if (k === 'zone' && S.box?.[oriKey()]) { const b = S.box[oriKey()]; b.h = Math.min(S.zone, 100 - b.y); save(); applyS(); }
   if (k === 'lang' && voiceOn) { stopVoice(); startVoice(); }
 });
 $('#bSet').onclick = () => { syncForm(); $('#dSet').showModal(); };
@@ -646,7 +698,7 @@ function showCamEl() {
   const v = $('#cam'), src = stream || (S.showRemote ? remote : null);
   if (v.srcObject !== src) { v.srcObject = src; if (src) v.play().catch(() => {}); }
   v.classList.toggle('selfie', stream ? S.facing === 'user' : remoteFacing === 'user');
-  if (view === 'prompt') applyS();
+  if (view === 'prompt') { applyS(); poke(); }
 }
 $('#bCam').onclick = () => stream ? stopCam() : startCam();
 $('#bFlipCam').onclick = () => { S.facing = S.facing === 'user' ? 'environment' : 'user'; save(); if (stream) startCam(); };
