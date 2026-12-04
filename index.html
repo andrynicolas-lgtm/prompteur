@@ -272,7 +272,7 @@ if (!store) store = {
 };
 const S = Object.assign({}, DEF, store.s); store.s = S;
 let saveT;
-const save = () => { clearTimeout(saveT); saveT = setTimeout(() => localStorage.setItem(LS, JSON.stringify(store)), 200); };
+const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { localStorage.setItem(LS, JSON.stringify(store)); libMaybeSend(); }, 200); };
 const byId = id => store.scripts.find(x => x.id === id);
 
 /* ---------- Navigation ---------- */
@@ -316,11 +316,11 @@ function manageFolder(f) {
   if (n === null) return;
   const nn = n.trim();
   if (!nn) {
-    store.scripts.forEach(s => { if (s.folder === f) s.folder = 'Général'; });
+    store.scripts.forEach(s => { if (s.folder === f) { s.folder = 'Général'; s.updated = Date.now(); } });
     store.folders = store.folders.filter(x => x !== f); if (!store.folders.includes('Général')) store.folders.unshift('Général');
     curFolder = 'Tous';
   } else {
-    store.scripts.forEach(s => { if (s.folder === f) s.folder = nn; });
+    store.scripts.forEach(s => { if (s.folder === f) { s.folder = nn; s.updated = Date.now(); } });
     store.folders = [...new Set(store.folders.map(x => x === f ? nn : x))]; curFolder = nn;
   }
   save(); renderLib();
@@ -450,6 +450,7 @@ $('#ePlay').onclick = () => openPrompter(edCur);
 $('#eDup').onclick = () => { const c = newScript(edCur.title + ' (copie)', edCur.text); c.folder = edCur.folder; save(); openEditor(c); };
 $('#eDel').onclick = () => {
   if (!confirm(`Supprimer « ${edCur.title} » ?`)) return;
+  (store.deleted ||= {})[edCur.id] = Date.now();
   store.scripts = store.scripts.filter(x => x !== edCur); save(); renderLib(); show('lib');
 };
 
@@ -955,6 +956,7 @@ async function join(code) {
 function setupConn(c) {
   c.on('open', () => {
     conns.push(c); joinTries = 0; setStatus('Appareils reliés. Le texte défile en même temps.', true);
+    sendLib(c);
     if (role === 'host' && cur) { sendScript(c); sendState(); }
     if (stream) shareCam(c);
   });
@@ -971,6 +973,39 @@ function sendScript(only) {
   only ? only.send(m) : send(m);
 }
 function sendState() { if (cur) send({ t: 'state', a: posToAnchor(pos), playing, speed: S.speed, id: cur.id }); }
+/* Synchro des bibliothèques : à la connexion, puis à chaque modification tant que les appareils sont reliés.
+   La version la plus récente d'un script gagne ; une suppression est retenue pour ne pas le voir revenir. */
+let libSig = '';
+function libSignature() { return store.scripts.map(s => s.id + ':' + s.updated).sort().join() + '|' + Object.keys(store.deleted || {}).length; }
+function sendLib(only, manual) {
+  libSig = libSignature();
+  const m = { t: 'sync', scripts: store.scripts.map(({ id, title, text, folder, updated }) => ({ id, title, text, folder, updated })), deleted: store.deleted || {}, manual: !!manual };
+  only ? only.send(m) : send(m);
+}
+function libMaybeSend() { if (conns.some(c => c.open) && libSignature() !== libSig) sendLib(); }
+function mergeLib(list, dels) {
+  const D = (store.deleted ||= {}); let n = 0;
+  for (const [id, t] of Object.entries(dels || {})) D[id] = Math.max(D[id] || 0, t);
+  for (const s of list || []) {
+    if ((D[s.id] || 0) >= s.updated) continue;
+    let x = byId(s.id);
+    if (!x) { // même script créé de chaque côté (ex. le script exemple) : on garde un seul identifiant
+      x = store.scripts.find(y => y.title === s.title && y.text === s.text);
+      if (x) { if (s.id < x.id) x.id = s.id; continue; }
+      store.scripts.push({ ...s }); n++;
+    } else if (s.updated > x.updated && !(view === 'edit' && x === edCur)) {
+      Object.assign(x, s); n++;
+      if (view === 'prompt' && cur === x) { const a = posToAnchor(pos); renderText(); pos = anchorToPos(a); }
+    }
+    if (!store.folders.includes(s.folder)) store.folders.push(s.folder);
+  }
+  const before = store.scripts.length;
+  store.scripts = store.scripts.filter(x => !((D[x.id] || 0) >= x.updated) || (view === 'edit' && x === edCur));
+  n += before - store.scripts.length;
+  const old = Date.now() - 180 * 864e5; for (const id in D) if (D[id] < old) delete D[id];
+  save(); renderLib();
+  return n;
+}
 function upsert(s) {
   let x = byId(s.id);
   if (x) Object.assign(x, s); else { x = { ...s }; store.scripts.push(x); }
@@ -992,6 +1027,11 @@ function onMsg(m, from) {
     if (playing !== m.playing) { playing = m.playing; $('#bPlay').textContent = playing ? '❚❚' : '▶'; poke(); }
   } else if (m.t === 'cd') showCd(m.n);
   else if (m.t === 'lib') { m.scripts.forEach(upsert); renderLib(); alert(m.scripts.length + ' script(s) reçus.'); }
+  else if (m.t === 'sync') {
+    const n = mergeLib(m.scripts, m.deleted);
+    setStatus(n ? `Bibliothèques synchronisées (${n} script${n > 1 ? 's' : ''} mis à jour).` : 'Bibliothèques synchronisées.', true);
+    if (m.manual) alert(n ? `${n} script(s) reçus ou mis à jour.` : 'Bibliothèque déjà à jour.');
+  }
 }
 const openSync = () => {
   $('#joinCode').value = localStorage.getItem(LS + '.join') || '';
@@ -1002,7 +1042,7 @@ $('#dSyncClose').onclick = () => $('#dSync').close();
 $('#bHost').onclick = () => host(localStorage.getItem(LS + '.code'));
 $('#bJoin').onclick = () => { const c = $('#joinCode').value.replace(/\D/g, ''); if (c.length === 6) join(c); else setStatus('Le code fait 6 chiffres.'); };
 $('#bDisc').onclick = () => { resetPeer(); $('#codeBox').style.display = 'none'; setStatus('Déconnecté.'); };
-$('#bSendLib').onclick = () => { if (!conns.length) return setStatus("Relie d'abord les deux appareils."); send({ t: 'lib', scripts: store.scripts }); setStatus('Bibliothèque envoyée.', true); };
+$('#bSendLib').onclick = () => { if (!conns.length) return setStatus("Relie d'abord les deux appareils."); sendLib(null, true); setStatus('Bibliothèque envoyée.', true); };
 
 renderLib();
 </script>
