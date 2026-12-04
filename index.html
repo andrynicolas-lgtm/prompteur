@@ -197,6 +197,9 @@ dialog .db{padding:12px 16px 18px;overflow-y:auto}
     <div class="row"><label>Opacité du fond du texte</label><input type="range" data-k="opacity" min="0" max="1" step="0.05"><output></output></div>
     <div class="row"><label>Miroir (caméra selfie)</label><select data-k="mirror"><option value="screen">Écran seulement (vidéo à l'endroit)</option><option value="both">Écran et vidéo finale (identiques)</option><option value="none">Aucun (écran = vidéo à l'endroit)</option></select></div>
     <div class="row"><label>Qualité</label><select data-k="quality"><option value="1080">Full HD 1080p</option><option value="720">HD 720p</option><option value="2160">4K (si dispo)</option></select></div>
+    <div class="row"><label>Cadrage</label><select data-k="frame"><option value="wide">Champ large, capteur entier (3:4)</option><option value="tall">Vertical 9:16 (plus serré)</option></select></div>
+    <div class="row" id="zoomRow" style="display:none"><label>Zoom caméra</label><input type="range" id="camZoom" step="0.05"><output id="camZoomOut"></output></div>
+    <div class="row" id="camInfo" style="color:var(--mut);font-size:12px"></div>
     <div class="sec">Clavier, télécommande, pédale</div>
     <div class="kbd">
       <kbd>Espace</kbd> <kbd>Entrée</kbd> <kbd>Page suiv.</kbd> lecture / pause<br>
@@ -258,7 +261,7 @@ const FONTS = [
 const DEF = {
   font: FONTS[0][1], size: Math.max(28, Math.round(Math.min(innerWidth, innerHeight) / 11)), lh: 1.35, bold: true,
   color: '#ffffff', bg: '#000000', margin: 6, align: 'left', dimPast: true, mirrorH: false, mirrorV: false, rtl: false,
-  speed: 5, countdown: 3, guide: true, guidePos: 25, zone: 40, opacity: 0.6, facing: 'user', mirror: 'screen', quality: '1080',
+  speed: 5, countdown: 3, guide: true, guidePos: 25, zone: 40, opacity: 0.6, facing: 'user', mirror: 'screen', quality: '1080', frame: 'wide', camZoom: null,
   lang: 'fr-FR', showHeard: true, showRemote: true
 };
 
@@ -666,13 +669,13 @@ $('#setForm').addEventListener('input', e => {
   S[k] = i.type === 'checkbox' ? i.checked : i.type === 'range' ? parseFloat(i.value) : i.value;
   save(); syncForm(); applyS();
   if (k === 'speed') dirty = true;
-  if (k === 'quality' && stream) startCam();
+  if ((k === 'quality' || k === 'frame') && stream) startCam();
   if (k === 'showRemote') showCamEl();
   if (k === 'mirror' && stream) { showCamEl(); endCalls(); shareCam(); }
   if (k === 'zone' && S.box?.[oriKey()]) { const b = S.box[oriKey()]; b.h = Math.min(S.zone, 100 - b.y); save(); applyS(); }
   if (k === 'lang' && voiceOn) { stopVoice(); startVoice(); }
 });
-$('#bSet').onclick = () => { syncForm(); $('#dSet').showModal(); };
+$('#bSet').onclick = () => { syncForm(); camInfo(); $('#dSet').showModal(); };
 $('#dSetClose').onclick = () => $('#dSet').close();
 
 /* ---------- Caméra et enregistrement ---------- */
@@ -681,16 +684,33 @@ let remote = null, remoteMirror = true, remoteCall = null, calls = [], mirrorLoo
 const mirrored = () => S.facing === 'user' && S.mirror !== 'none';
 async function startCam() {
   stopCam(true);
-  const q = { '720': [1280, 720], '1080': [1920, 1080], '2160': [3840, 2160] }[S.quality];
+  // Champ large : format 4:3, l'image entière du capteur (le 16:9 est un recadrage, donc plus serré)
+  const q = (S.frame === 'tall' ? { '720': [1280, 720], '1080': [1920, 1080], '2160': [3840, 2160] } : { '720': [960, 720], '1080': [1440, 1080], '2160': [4032, 3024] })[S.quality];
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: S.facing, width: { ideal: q[0] }, height: { ideal: q[1] }, frameRate: { ideal: 30 } },
       audio: { echoCancellation: true, noiseSuppression: true }
     });
-    showCamEl(); shareCam();
+    await applyZoom(); showCamEl(); shareCam();
   } catch (e) { stream = null; alert("Caméra inaccessible : " + (e.message || e.name) + "\nVérifie que la page est ouverte en https et que Safari a l'autorisation."); }
   $('#bCam').classList.toggle('on', !!stream); applyS();
 }
+// Zoom du capteur (iOS 17+) : par défaut le plus large possible, réglable dans les réglages
+const camTrack = () => stream?.getVideoTracks()[0];
+async function applyZoom() {
+  const t = camTrack(), cap = t?.getCapabilities?.() || {};
+  if (!cap.zoom) { $('#zoomRow').style.display = 'none'; camInfo(); return; }
+  const z = S.camZoom == null ? cap.zoom.min : Math.min(cap.zoom.max, Math.max(cap.zoom.min, S.camZoom));
+  const i = $('#camZoom'); Object.assign(i, { min: cap.zoom.min, max: Math.min(cap.zoom.max, 5), step: cap.zoom.step || 0.05 }); i.value = z;
+  $('#camZoomOut').textContent = '×' + (+z).toFixed(2); $('#zoomRow').style.display = '';
+  try { await t.applyConstraints({ advanced: [{ zoom: z }] }); } catch {}
+  camInfo();
+}
+function camInfo() {
+  const t = camTrack(), s = t?.getSettings?.() || {}, c = t?.getCapabilities?.() || {};
+  $('#camInfo').textContent = !t ? 'Caméra éteinte' : `Image filmée : ${s.width}×${s.height}` + (c.zoom ? `, zoom ×${(+(s.zoom ?? $('#camZoom').value)).toFixed(2)} (minimum ×${c.zoom.min})` : ', zoom non réglable ici');
+}
+$('#camZoom').oninput = e => { S.camZoom = parseFloat(e.target.value); save(); applyZoom(); };
 function stopCam(keepUi) {
   if (rec) stopRec();
   const had = !!stream;
