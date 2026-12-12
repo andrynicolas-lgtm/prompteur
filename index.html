@@ -199,6 +199,8 @@ dialog .db{padding:12px 16px 18px;overflow-y:auto}
     <div class="row"><label>Qualité</label><select data-k="quality"><option value="1080">Full HD 1080p</option><option value="720">HD 720p</option><option value="2160">4K (si dispo)</option></select></div>
     <div class="row"><label>Cadrage</label><select data-k="frame"><option value="wide">Champ large, capteur entier (3:4)</option><option value="tall">Vertical 9:16 (plus serré)</option></select></div>
     <div class="row" id="zoomRow" style="display:none"><label>Zoom caméra</label><input type="range" id="camZoom" step="0.05"><output id="camZoomOut"></output></div>
+    <div class="row"><label>Test du son (parle 3 s, puis réécoute)</label><button id="bMicTest">🎤 Tester</button></div>
+    <div class="row" id="micRes" style="display:none;flex-direction:column;align-items:stretch;gap:6px"><div style="height:8px;background:var(--bg2);border-radius:4px;overflow:hidden"><div id="micLvl" style="height:100%;width:0;background:var(--acc);transition:width .08s"></div></div><span id="micMsg" style="font-size:13px"></span><audio id="micPlay" controls playsinline style="width:100%;display:none"></audio></div>
     <div class="row" id="camInfo" style="color:var(--mut);font-size:12px"></div>
     <div class="sec">Clavier, télécommande, pédale</div>
     <div class="kbd">
@@ -679,11 +681,11 @@ $('#bSet').onclick = () => { syncForm(); camInfo(); $('#dSet').showModal(); };
 $('#dSetClose').onclick = () => $('#dSet').close();
 
 /* ---------- Caméra et enregistrement ---------- */
-let stream = null, rec = null, chunks = [], recStart = 0, recTimer = null;
+let micLost = false, stream = null, rec = null, chunks = [], recStart = 0, recTimer = null;
 let remote = null, remoteMirror = true, remoteCall = null, calls = [], mirrorLoop = null;
 const mirrored = () => S.facing === 'user' && S.mirror !== 'none';
 async function startCam() {
-  stopCam(true);
+  stopCam(true); voiceSinceCam = voiceOn;
   // Champ large : format 4:3, l'image entière du capteur (le 16:9 est un recadrage, donc plus serré)
   const q = (S.frame === 'tall' ? { '720': [1280, 720], '1080': [1920, 1080], '2160': [3840, 2160] } : { '720': [960, 720], '1080': [1440, 1080], '2160': [4032, 3024] })[S.quality];
   try {
@@ -729,14 +731,53 @@ $('#bCam').onclick = () => stream ? stopCam() : startCam();
 $('#bFlipCam').onclick = () => { S.facing = S.facing === 'user' ? 'environment' : 'user'; save(); if (stream) startCam(); };
 if (!navigator.mediaDevices?.getUserMedia) ['#bCam', '#bFlipCam', '#bRec'].forEach(s => $(s).style.display = 'none');
 
+/* Test du son : enregistre 3 s avec le même micro que la vidéo, mesure le niveau et permet de réécouter */
+let micTesting = false;
+$('#bMicTest').onclick = async () => {
+  if (micTesting || rec) return;
+  if (!(await ensureMic())) return;
+  const tr = stream.getAudioTracks(), btn = $('#bMicTest'), msg = $('#micMsg'), lvl = $('#micLvl'), pl = $('#micPlay');
+  $('#micRes').style.display = 'flex'; pl.style.display = 'none';
+  if (!tr.length) { msg.textContent = '❌ Aucun micro dans le flux caméra. Ferme et relance l\'app, puis autorise le micro.'; return; }
+  micTesting = true; btn.disabled = true;
+  let peak = 0, ac = null, an = null, raf = 0;
+  try {
+    ac = new (window.AudioContext || window.webkitAudioContext)(); await ac.resume();
+    an = ac.createAnalyser(); an.fftSize = 1024; ac.createMediaStreamSource(new MediaStream(tr)).connect(an);
+    const buf = new Float32Array(an.fftSize);
+    const tick = () => { an.getFloatTimeDomainData(buf); let m = 0; for (const v of buf) m = Math.max(m, Math.abs(v)); peak = Math.max(peak, m); lvl.style.width = Math.min(100, m * 250) + '%'; raf = requestAnimationFrame(tick); };
+    tick();
+  } catch (e) {}
+  const mr = window.MediaRecorder ? new MediaRecorder(new MediaStream(tr)) : null, parts = [];
+  if (mr) { mr.ondataavailable = e => e.data.size && parts.push(e.data); mr.start(); }
+  for (let n = 3; n > 0; n--) { msg.textContent = `🎙 Parle normalement… ${n}`; btn.textContent = `🎤 ${n}`; await sleep(1000); }
+  if (mr) await new Promise(ok => { mr.onstop = ok; mr.stop(); });
+  cancelAnimationFrame(raf); lvl.style.width = '0'; try { ac?.close(); } catch (e) {}
+  const muted = tr.some(t => t.muted || t.readyState !== 'live');
+  if (parts.length) { pl.src = URL.createObjectURL(new Blob(parts, { type: parts[0].type || mr.mimeType })); pl.style.display = 'block'; }
+  msg.textContent = muted ? '❌ Micro coupé (souvent par la voix 🎙). Arrête la voix et relance le test.'
+    : !an ? '❓ Niveau non mesurable ici : réécoute l\'enregistrement ci-dessous.'
+    : peak > 0.02 ? '✅ Son capté. Réécoute pour vérifier le volume.'
+    : '❌ Aucun son capté. Vérifie que la voix 🎙 est coupée, puis relance le test.';
+  btn.textContent = '🎤 Tester'; btn.disabled = false; micTesting = false;
+};
 function pickMime() {
   const c = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'];
   return c.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
 }
+async function ensureMic() {
+  if (!stream) await startCam();
+  if (!stream) return false;
+  /* Sur iPhone, la reconnaissance vocale prend le micro : la piste son de la caméra devient muette.
+     On propose de filmer avec le son (la voix s'arrête) et on récupère un micro neuf avant d'enregistrer. */
+  if (IS_IOS && voiceOn) {
+    if (confirm("Sur iPhone, le micro ne peut pas servir en même temps au son de la vidéo et au défilement à la voix.\n\nOK : filmer AVEC le son (la voix s'arrête, le texte défile à vitesse fixe).\nAnnuler : garder la voix, vidéo SANS son.\n\nAstuce : relie le Mac ou l'iPad avec 📡 et active la voix dessus. L'iPhone filme alors avec le son et le texte suit ta voix.")) { stopVoice(); await startCam(); if (!stream) return false; }
+  } else if (stream.getAudioTracks().some(t => t.muted || t.readyState === 'ended') || (IS_IOS && voiceSinceCam)) { await startCam(); if (!stream) return false; }
+  return !!stream;
+}
 $('#bRec').onclick = async () => {
   if (rec) { stopRec(); return; }
-  if (!stream) await startCam();
-  if (!stream) return;
+  if (!(await ensureMic())) return;
   if (!window.MediaRecorder) { alert("L'enregistrement vidéo n'est pas pris en charge par ce navigateur."); return; }
   if (!(await countdown())) return;
   const mime = pickMime();
@@ -745,9 +786,10 @@ $('#bRec').onclick = async () => {
   rec.ondataavailable = e => e.data.size && chunks.push(e.data);
   rec.onstop = () => saveVideo(rec?.mimeType || mime);
   rec.start(1000); recStart = Date.now();
+  micLost = false; stream.getAudioTracks().forEach(t => { t.onmute = () => { micLost = true; }; t.onended = () => { micLost = true; }; });
   $('#bRec').classList.add('on'); $('#rec').style.display = 'block';
-  recTimer = setInterval(() => { const s = Math.floor((Date.now() - recStart) / 1000); $('#rec').textContent = `● REC ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; }, 500);
-  if (!voiceOn) setPlaying(true, true);
+  recTimer = setInterval(() => { const s = Math.floor((Date.now() - recStart) / 1000); $('#rec').textContent = `● REC ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` + (micLost || !stream?.getAudioTracks().length || stream.getAudioTracks().some(t => t.muted) ? '  🔇 sans son' : ''); }, 500);
+  if (!voiceOn && !remoteVoice) setPlaying(true, true); // si l'autre appareil pilote à la voix, on le laisse faire
 };
 // Vidéo finale en miroir : on recopie l'image retournée dans un canevas et on enregistre ce canevas
 function recStream() {
@@ -789,7 +831,7 @@ $('#dVidClose').onclick = () => { $('#vidPrev').pause(); $('#dVid').close(); };
 
 /* ---------- Défilement à la voix ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let reco = null, voiceOn = false, voiceIdx = 0;
+let reco = null, voiceOn = false, voiceIdx = 0, remoteVoice = false, voiceSinceCam = false;
 if (!SR) $('#bVoice').style.display = 'none';
 function syncVoiceIdx() {
   const a = posToAnchor(pos); let i = words.findIndex(w => w.a >= a);
@@ -868,6 +910,8 @@ function paraBack() {
 }
 function startVoice() {
   if (!SR) return;
+  if (IS_IOS && rec && !confirm("Activer la voix maintenant coupera le son de la vidéo en cours (sur iPhone, le micro ne peut servir qu'à l'un des deux). Continuer ?")) return;
+  if (stream) voiceSinceCam = true;
   cancelCd(); if (playing) setPlaying(false, true);
   syncVoiceIdx(); target = posToAnchor(pos);
   voiceOn = true; $('#bVoice').classList.add('on'); playing = true; $('#bPlay').textContent = '❚❚'; poke();
@@ -982,7 +1026,7 @@ function setupConn(c) {
   });
   c.on('data', m => onMsg(m, c));
   c.on('close', () => {
-    conns = conns.filter(x => x !== c); if (remoteCall?.peer === c.peer) clearRemote(); setStatus(conns.length ? 'Appareils reliés.' : 'Connexion perdue.', conns.length > 0);
+    conns = conns.filter(x => x !== c); if (!conns.length) remoteVoice = false; if (remoteCall?.peer === c.peer) clearRemote(); setStatus(conns.length ? 'Appareils reliés.' : 'Connexion perdue.', conns.length > 0);
     if (role === 'join' && joinTries++ < 5) setTimeout(() => role === 'join' && !conns.length && join(localStorage.getItem(LS + '.join')), 2500);
   });
 }
@@ -992,7 +1036,7 @@ function sendScript(only) {
   const m = { t: 'script', s: { id: cur.id, title: cur.title, text: cur.text, folder: cur.folder, updated: cur.updated } };
   only ? only.send(m) : send(m);
 }
-function sendState() { if (cur) send({ t: 'state', a: posToAnchor(pos), playing, speed: S.speed, id: cur.id }); }
+function sendState() { if (cur) send({ t: 'state', a: posToAnchor(pos), playing, speed: S.speed, id: cur.id, v: voiceOn }); }
 /* Synchro des bibliothèques : à la connexion, puis à chaque modification tant que les appareils sont reliés.
    La version la plus récente d'un script gagne ; une suppression est retenue pour ne pas le voir revenir. */
 let libSig = '';
@@ -1042,6 +1086,7 @@ function onMsg(m, from) {
     renderLib();
   } else if (m.t === 'state') {
     if (!cur || m.id !== cur.id) return;
+    remoteVoice = !!m.v;
     if (voiceOn) stopVoice();
     pilot = false; target = m.a; S.speed = m.speed; applyS();
     if (playing !== m.playing) { playing = m.playing; $('#bPlay').textContent = playing ? '❚❚' : '▶'; poke(); }
