@@ -197,6 +197,7 @@ dialog .db{padding:12px 16px 18px;overflow-y:auto}
     <div class="row"><label>Opacité du fond du texte</label><input type="range" data-k="opacity" min="0" max="1" step="0.05"><output></output></div>
     <div class="row"><label>Miroir (caméra selfie)</label><select data-k="mirror"><option value="screen">Écran seulement (vidéo à l'endroit)</option><option value="both">Écran et vidéo finale (identiques)</option><option value="none">Aucun (écran = vidéo à l'endroit)</option></select></div>
     <div class="row"><label>Qualité</label><select data-k="quality"><option value="1080">Full HD 1080p</option><option value="720">HD 720p</option><option value="2160">4K (si dispo)</option></select></div>
+    <div class="row" id="verInfo" style="color:var(--mut);font-size:12px"></div>
     <div class="sec">Clavier, télécommande, pédale</div>
     <div class="kbd">
       <kbd>Espace</kbd> <kbd>Entrée</kbd> <kbd>Page suiv.</kbd> lecture / pause<br>
@@ -242,6 +243,20 @@ dialog .db{padding:12px 16px 18px;overflow-y:auto}
 <script>
 'use strict';
 const $ = s => document.querySelector(s);
+/* Mise à jour automatique : l'app de l'écran d'accueil garde parfois l'ancienne page en cache.
+   À l'ouverture et au retour dans l'app, on compare avec la version en ligne et on recharge si elle a changé. */
+const APP_VERSION = '2026-12-12.1';
+async function checkUpdate() {
+  if (!/^https?:/.test(location.protocol)) return;
+  try {
+    if (rec || voiceOn) return; // jamais pendant un enregistrement ou la voix
+    const t = await (await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' })).text();
+    const v = (t.match(/APP_VERSION = '([^']+)'/) || [])[1];
+    if (v && v !== APP_VERSION && sessionStorage.getItem('prompteur.reloaded') !== v) { sessionStorage.setItem('prompteur.reloaded', v); location.replace(location.pathname + '?v=' + encodeURIComponent(v)); }
+  } catch (e) {}
+}
+setTimeout(checkUpdate, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
 const uid = () => Math.random().toString(36).slice(2, 10);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const LS = 'prompteur.v1';
@@ -672,7 +687,7 @@ $('#setForm').addEventListener('input', e => {
   if (k === 'zone' && S.box?.[oriKey()]) { const b = S.box[oriKey()]; b.h = Math.min(S.zone, 100 - b.y); save(); applyS(); }
   if (k === 'lang' && voiceOn) { stopVoice(); startVoice(); }
 });
-$('#bSet').onclick = () => { syncForm(); $('#dSet').showModal(); };
+$('#bSet').onclick = () => { $('#verInfo').textContent = 'Version ' + APP_VERSION; syncForm(); $('#dSet').showModal(); };
 $('#dSetClose').onclick = () => $('#dSet').close();
 
 /* ---------- Caméra et enregistrement ---------- */
